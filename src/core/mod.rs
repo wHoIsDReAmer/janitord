@@ -1,4 +1,7 @@
+pub mod cleanup;
 pub mod kind;
+pub(crate) mod parallel;
+pub mod platform;
 pub mod policy;
 pub mod scan;
 

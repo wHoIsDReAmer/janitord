@@ -1,6 +1,12 @@
-use crate::core::{Element, kind::Kind};
+use crate::core::{
+    Element,
+    kind::Kind,
+    parallel::{self, Scope},
+    platform::{disk_usage, hardlink_id},
+};
 
 use std::{
+    collections::HashSet,
     fs,
     path::PathBuf,
     sync::{
@@ -12,12 +18,12 @@ use std::{
 
 use anyhow::Result;
 use jiff::Timestamp;
-use rayon::Scope;
 
 #[derive(Default)]
 struct Tally {
     size: AtomicU64,
     last_modified: AtomicU64,
+    linked: Mutex<HashSet<u64>>,
 }
 
 impl Tally {
@@ -26,6 +32,13 @@ impl Tally {
             .ok()
             .and_then(|s| Timestamp::from_second(s).ok())
             .unwrap_or(Timestamp::MAX)
+    }
+
+    fn first_link(&self, meta: &fs::Metadata) -> bool {
+        match hardlink_id(meta) {
+            Some(ino) => self.linked.lock().unwrap().insert(ino),
+            None => true,
+        }
     }
 }
 
@@ -63,7 +76,7 @@ impl Findings {
 pub fn scan(roots: &[PathBuf]) -> Result<Vec<Element>> {
     let findings = Findings::default();
 
-    rayon::scope(|s| {
+    parallel::scope(|s| {
         for root in roots {
             let findings = &findings;
             s.spawn(move |s| discover(s, root.clone(), findings));
@@ -73,7 +86,7 @@ pub fn scan(roots: &[PathBuf]) -> Result<Vec<Element>> {
     findings.into_elements()
 }
 
-fn discover<'s>(s: &Scope<'s>, dir: PathBuf, findings: &'s Findings) {
+fn discover<'s>(s: &Scope<'_, 's>, dir: PathBuf, findings: &'s Findings) {
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
     };
@@ -88,6 +101,7 @@ fn discover<'s>(s: &Scope<'s>, dir: PathBuf, findings: &'s Findings) {
             let tally = Arc::new(Tally::default());
 
             if let Ok(meta) = entry.metadata() {
+                tally.size.store(disk_usage(&meta), Ordering::Relaxed);
                 tally
                     .last_modified
                     .store(unix_secs(&meta), Ordering::Relaxed);
@@ -105,7 +119,7 @@ fn discover<'s>(s: &Scope<'s>, dir: PathBuf, findings: &'s Findings) {
     }
 }
 
-fn measure<'s>(s: &Scope<'s>, dir: PathBuf, tally: Arc<Tally>) {
+fn measure<'s>(s: &Scope<'_, 's>, dir: PathBuf, tally: Arc<Tally>) {
     let Ok(entries) = fs::read_dir(&dir) else {
         return;
     };
@@ -118,10 +132,11 @@ fn measure<'s>(s: &Scope<'s>, dir: PathBuf, tally: Arc<Tally>) {
         newest = newest.max(unix_secs(&meta));
 
         if meta.is_dir() {
+            size += disk_usage(&meta);
             let (path, tally) = (entry.path(), Arc::clone(&tally));
             s.spawn(move |s| measure(s, path, tally));
-        } else {
-            size += meta.len();
+        } else if tally.first_link(&meta) {
+            size += disk_usage(&meta);
         }
     }
 
