@@ -1,3 +1,5 @@
+pub mod install;
+
 use std::{fmt::Display, path::PathBuf, thread, time::Duration};
 
 use anyhow::Result;

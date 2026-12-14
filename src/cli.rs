@@ -1,6 +1,6 @@
-use std::{path::PathBuf, time::Duration};
+use std::{fs, path::PathBuf, time::Duration};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use bytesize::ByteSize;
 use clap::{ArgGroup, Args, Parser, Subcommand};
 use jiff::{Span, SpanRelativeTo, ZonedDateTime};
@@ -11,11 +11,11 @@ use crate::{
         policy::{Policy, PolicyBuilder},
         scan::scan,
     },
-    daemon::Daemon,
+    daemon::{Daemon, install},
 };
 
 #[derive(Debug, Parser)]
-#[command(version)]
+#[command(version = "0.1.1")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -26,6 +26,11 @@ impl Cli {
         match self.command {
             Command::Scan(args) => args.run(),
             Command::Daemon(args) => args.run(),
+            Command::Install(options) => {
+                options.daemon()?;
+                install::install(&options.to_args()?)
+            }
+            Command::Uninstall => install::uninstall(),
         }
     }
 }
@@ -34,6 +39,8 @@ impl Cli {
 pub enum Command {
     Scan(ScanArgs),
     Daemon(DaemonArgs),
+    Install(DaemonOptions),
+    Uninstall,
 }
 
 #[derive(Debug, Args)]
@@ -119,7 +126,7 @@ impl ScanArgs {
         .multiple(true)
         .required(true)
 ))]
-pub struct DaemonArgs {
+pub struct DaemonOptions {
     #[arg(value_name = "DIR", required = true)]
     pub paths: Vec<PathBuf>,
 
@@ -136,14 +143,11 @@ pub struct DaemonArgs {
     pub interval: Span,
 
     #[arg(long)]
-    pub once: bool,
-
-    #[arg(long)]
     pub dry_run: bool,
 }
 
-impl DaemonArgs {
-    pub fn run(&self) -> Result<()> {
+impl DaemonOptions {
+    pub fn daemon(&self) -> Result<Daemon> {
         let mut policy = self.filter.policy();
         if let (Some(start_below), Some(stop_at)) = (self.start_below, self.stop_at) {
             policy = policy.free_space(start_below, stop_at);
@@ -157,7 +161,60 @@ impl DaemonArgs {
             bail!("--interval must be greater than zero");
         }
 
-        let daemon = Daemon::new(self.paths.clone(), policy.build()?, interval, self.dry_run);
+        Ok(Daemon::new(
+            self.paths.clone(),
+            policy.build()?,
+            interval,
+            self.dry_run,
+        ))
+    }
+
+    pub fn to_args(&self) -> Result<Vec<String>> {
+        let mut args = vec!["daemon".to_owned()];
+
+        for path in &self.paths {
+            let path = fs::canonicalize(path).with_context(|| path.display().to_string())?;
+            let path = path
+                .to_str()
+                .with_context(|| format!("{} is not valid UTF-8", path.display()))?;
+            args.push(path.to_owned());
+        }
+
+        if let Some(span) = self.filter.older_than {
+            args.extend(["--older-than".to_owned(), span.to_string()]);
+        }
+        if let Some(size) = self.filter.min_size {
+            args.extend(["--min-size".to_owned(), size.as_u64().to_string()]);
+        }
+        if let (Some(start_below), Some(stop_at)) = (self.start_below, self.stop_at) {
+            args.extend([
+                "--start-below".to_owned(),
+                start_below.to_string(),
+                "--stop-at".to_owned(),
+                stop_at.to_string(),
+            ]);
+        }
+        args.extend(["--interval".to_owned(), self.interval.to_string()]);
+        if self.dry_run {
+            args.push("--dry-run".to_owned());
+        }
+
+        Ok(args)
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct DaemonArgs {
+    #[command(flatten)]
+    pub options: DaemonOptions,
+
+    #[arg(long)]
+    pub once: bool,
+}
+
+impl DaemonArgs {
+    pub fn run(&self) -> Result<()> {
+        let daemon = self.options.daemon()?;
         if self.once {
             daemon.sweep();
             return Ok(());

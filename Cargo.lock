@@ -188,6 +188,7 @@ dependencies = [
  "clap",
  "fs4",
  "jiff",
+ "libc",
  "rayon",
 ]
 
