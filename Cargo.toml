@@ -16,5 +16,5 @@ fs4 = "1.1.0"
 jiff = "1.0.1"
 rayon = "1.12.0"
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

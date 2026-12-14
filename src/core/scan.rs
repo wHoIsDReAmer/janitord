@@ -3,6 +3,7 @@ use crate::core::{
     kind::Kind,
     parallel::{self, Scope},
     platform::{disk_usage, hardlink_id},
+    trash,
 };
 
 use std::{
@@ -59,21 +60,36 @@ impl Found {
     }
 }
 
+pub struct Report {
+    pub elements: Vec<Element>,
+    pub trash: Vec<PathBuf>,
+}
+
 #[derive(Default)]
-struct Findings(Mutex<Vec<Found>>);
+struct Findings {
+    found: Mutex<Vec<Found>>,
+    trash: Mutex<Vec<PathBuf>>,
+}
 
 impl Findings {
     fn push(&self, found: Found) {
-        self.0.lock().unwrap().push(found);
+        self.found.lock().unwrap().push(found);
     }
 
-    fn into_elements(self) -> Result<Vec<Element>> {
-        let found = self.0.into_inner()?;
-        Ok(found.into_iter().map(Found::into_element).collect())
+    fn push_trash(&self, path: PathBuf) {
+        self.trash.lock().unwrap().push(path);
+    }
+
+    fn into_report(self) -> Result<Report> {
+        let found = self.found.into_inner()?;
+        Ok(Report {
+            elements: found.into_iter().map(Found::into_element).collect(),
+            trash: self.trash.into_inner()?,
+        })
     }
 }
 
-pub fn scan(roots: &[PathBuf]) -> Result<Vec<Element>> {
+pub fn scan(roots: &[PathBuf]) -> Result<Report> {
     let findings = Findings::default();
 
     parallel::scope(|s| {
@@ -83,7 +99,7 @@ pub fn scan(roots: &[PathBuf]) -> Result<Vec<Element>> {
         }
     });
 
-    findings.into_elements()
+    findings.into_report()
 }
 
 fn discover<'s>(s: &Scope<'_, 's>, dir: PathBuf, findings: &'s Findings) {
@@ -97,7 +113,9 @@ fn discover<'s>(s: &Scope<'_, 's>, dir: PathBuf, findings: &'s Findings) {
         }
 
         let path = entry.path();
-        if let Some(kind) = Kind::detect(&path) {
+        if trash::owner(&entry.file_name()).is_some() {
+            findings.push_trash(path);
+        } else if let Some(kind) = Kind::detect(&path) {
             let tally = Arc::new(Tally::default());
 
             if let Ok(meta) = entry.metadata() {

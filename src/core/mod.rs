@@ -4,6 +4,7 @@ pub(crate) mod parallel;
 pub mod platform;
 pub mod policy;
 pub mod scan;
+pub mod trash;
 
 use std::{fs, path::PathBuf};
 
@@ -43,17 +44,11 @@ impl Element {
             return Ok(false);
         };
 
-        let trash = self.trash_path();
+        let trash = trash::path_for(&self.path);
         fs::rename(&self.path, &trash)?;
         drop(locks);
 
         fs::remove_dir_all(&trash)?;
         Ok(true)
-    }
-
-    fn trash_path(&self) -> PathBuf {
-        let mut name = self.path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".janitord-deleting-{}", std::process::id()));
-        self.path.with_file_name(name)
     }
 }

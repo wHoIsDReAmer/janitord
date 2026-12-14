@@ -1,12 +1,12 @@
 pub mod install;
 
-use std::{fmt::Display, path::PathBuf, thread, time::Duration};
+use std::{fmt::Display, fs, path::PathBuf, thread, time::Duration};
 
 use anyhow::Result;
 use bytesize::ByteSize;
 use jiff::ZonedDateTime;
 
-use crate::core::{cleanup, platform, policy::Policy, scan::scan};
+use crate::core::{cleanup, platform, policy::Policy, scan::scan, trash};
 
 pub struct Daemon {
     roots: Vec<PathBuf>,
@@ -26,9 +26,35 @@ impl Daemon {
     }
 
     pub fn run(&self) -> ! {
+        self.remove_trash();
         loop {
             self.sweep();
             thread::sleep(self.interval);
+        }
+    }
+
+    pub fn remove_trash(&self) {
+        let report = match scan(&self.roots) {
+            Ok(report) => report,
+            Err(err) => {
+                eprintln!("{} trash scan failed: {err:#}", stamp());
+                return;
+            }
+        };
+
+        for path in report.trash {
+            if !trash::is_abandoned(&path) {
+                println!("{} kept {} (owner still running)", stamp(), path.display());
+                continue;
+            }
+            if self.dry_run {
+                println!("{} would remove leftover {}", stamp(), path.display());
+                continue;
+            }
+            match fs::remove_dir_all(&path) {
+                Ok(()) => println!("{} removed leftover {}", stamp(), path.display()),
+                Err(err) => eprintln!("{} failed {}: {err:#}", stamp(), path.display()),
+            }
         }
     }
 
@@ -52,7 +78,8 @@ impl Daemon {
         }
         println!("{} {label}: {space}, cleaning", stamp());
 
-        let mut targets = cleanup::select(scan(roots)?, &self.policy, &ZonedDateTime::now())?;
+        let found = scan(roots)?.elements;
+        let mut targets = cleanup::select(found, &self.policy, &ZonedDateTime::now())?;
         targets.sort_by_key(|element| element.modified);
 
         let mut freed = 0;
