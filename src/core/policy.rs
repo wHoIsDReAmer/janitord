@@ -35,7 +35,7 @@ impl Policy {
 
     pub fn should_start(&self, free: u64, total: u64) -> bool {
         let Some(free_space) = self.free_space else {
-            return false;
+            return true;
         };
 
         Self::free_ratio(free, total).is_some_and(|ratio| ratio < free_space.start_below)
@@ -191,6 +191,17 @@ mod tests {
 
         assert_eq!(p.should_stop(35, 100), true);
         assert_eq!(p.should_start(25, 100), false);
+
+        Ok(())
+    }
+
+    #[test]
+    fn no_free_space_limit_cleans_every_time() -> Result<()> {
+        let p = Policy::builder().old_threshold(30.days()).build()?;
+
+        assert!(p.should_start(0, 100));
+        assert!(p.should_start(100, 100));
+        assert!(!p.should_stop(100, 100));
 
         Ok(())
     }

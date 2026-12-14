@@ -1,14 +1,17 @@
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use bytesize::ByteSize;
 use clap::{ArgGroup, Args, Parser, Subcommand};
-use jiff::{Span, ZonedDateTime};
+use jiff::{Span, SpanRelativeTo, ZonedDateTime};
 
-use crate::core::{
-    cleanup::{self, Deletion, Outcome},
-    policy::Policy,
-    scan::scan,
+use crate::{
+    core::{
+        cleanup::{self, Deletion, Outcome},
+        policy::{Policy, PolicyBuilder},
+        scan::scan,
+    },
+    daemon::Daemon,
 };
 
 #[derive(Debug, Parser)]
@@ -22,6 +25,7 @@ impl Cli {
     pub fn run(self) -> Result<()> {
         match self.command {
             Command::Scan(args) => args.run(),
+            Command::Daemon(args) => args.run(),
         }
     }
 }
@@ -29,30 +33,24 @@ impl Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     Scan(ScanArgs),
+    Daemon(DaemonArgs),
 }
 
 #[derive(Debug, Args)]
-#[command(group(ArgGroup::new("filter").args(["older_than", "min_size"]).multiple(true)))]
-pub struct ScanArgs {
-    #[arg(value_name = "DIR", default_value = ".")]
-    pub paths: Vec<PathBuf>,
-
+pub struct FilterArgs {
     #[arg(long, value_name = "SPAN")]
     pub older_than: Option<Span>,
 
     #[arg(long, value_name = "SIZE")]
     pub min_size: Option<ByteSize>,
-
-    #[arg(long, requires = "filter")]
-    pub clean: bool,
 }
 
-impl ScanArgs {
-    pub fn has_filter(&self) -> bool {
+impl FilterArgs {
+    pub fn is_set(&self) -> bool {
         self.older_than.is_some() || self.min_size.is_some()
     }
 
-    pub fn policy(&self) -> Result<Policy> {
+    pub fn policy(&self) -> PolicyBuilder {
         let mut builder = Policy::builder();
 
         if let Some(span) = self.older_than {
@@ -63,13 +61,28 @@ impl ScanArgs {
             builder = builder.size_threshold(size.as_u64());
         }
 
-        builder.build()
+        builder
     }
+}
 
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("filter").args(["older_than", "min_size"]).multiple(true)))]
+pub struct ScanArgs {
+    #[arg(value_name = "DIR", default_value = ".")]
+    pub paths: Vec<PathBuf>,
+
+    #[command(flatten)]
+    pub filter: FilterArgs,
+
+    #[arg(long, requires = "filter")]
+    pub clean: bool,
+}
+
+impl ScanArgs {
     pub fn run(&self) -> Result<()> {
         let found = scan(&self.paths)?;
-        let targets = if self.has_filter() {
-            cleanup::select(found, &self.policy()?, &ZonedDateTime::now())?
+        let targets = if self.filter.is_set() {
+            cleanup::select(found, &self.filter.policy().build()?, &ZonedDateTime::now())?
         } else {
             found
         };
@@ -96,5 +109,60 @@ impl ScanArgs {
         }
 
         Ok(())
+    }
+}
+
+#[derive(Debug, Args)]
+#[command(group(
+    ArgGroup::new("filter")
+        .args(["older_than", "min_size"])
+        .multiple(true)
+        .required(true)
+))]
+pub struct DaemonArgs {
+    #[arg(value_name = "DIR", required = true)]
+    pub paths: Vec<PathBuf>,
+
+    #[command(flatten)]
+    pub filter: FilterArgs,
+
+    #[arg(long, value_name = "RATIO", requires = "stop_at")]
+    pub start_below: Option<f64>,
+
+    #[arg(long, value_name = "RATIO", requires = "start_below")]
+    pub stop_at: Option<f64>,
+
+    #[arg(long, value_name = "SPAN", default_value = "1h")]
+    pub interval: Span,
+
+    #[arg(long)]
+    pub once: bool,
+
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+impl DaemonArgs {
+    pub fn run(&self) -> Result<()> {
+        let mut policy = self.filter.policy();
+        if let (Some(start_below), Some(stop_at)) = (self.start_below, self.stop_at) {
+            policy = policy.free_space(start_below, stop_at);
+        }
+
+        let interval = self
+            .interval
+            .to_duration(SpanRelativeTo::days_are_24_hours())?;
+        let interval = Duration::try_from(interval)?;
+        if interval.is_zero() {
+            bail!("--interval must be greater than zero");
+        }
+
+        let daemon = Daemon::new(self.paths.clone(), policy.build()?, interval, self.dry_run);
+        if self.once {
+            daemon.sweep();
+            return Ok(());
+        }
+
+        daemon.run()
     }
 }

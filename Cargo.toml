@@ -12,5 +12,6 @@ panic = "abort"
 anyhow = "1.0.104"
 bytesize = "2.7.0"
 clap = { version = "4.6.8", features = ["derive"] }
+fs4 = "1.1.0"
 jiff = "1.0.1"
 rayon = "1.12.0"
