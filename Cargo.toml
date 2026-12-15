@@ -15,6 +15,8 @@ clap = { version = "4.6.8", features = ["derive"] }
 fs4 = "1.1.0"
 jiff = "1.0.1"
 rayon = "1.12.0"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"

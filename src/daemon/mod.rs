@@ -5,6 +5,7 @@ use std::{fmt::Display, fs, path::PathBuf, thread, time::Duration};
 use anyhow::Result;
 use bytesize::ByteSize;
 use jiff::ZonedDateTime;
+use tracing::{debug, error, info, warn};
 
 use crate::core::{cleanup, platform, policy::Policy, scan::scan, trash};
 
@@ -37,23 +38,24 @@ impl Daemon {
         let report = match scan(&self.roots) {
             Ok(report) => report,
             Err(err) => {
-                eprintln!("{} trash scan failed: {err:#}", stamp());
+                error!("trash scan failed: {err:#}");
                 return;
             }
         };
 
         for path in report.trash {
+            let shown = path.display();
             if !trash::is_abandoned(&path) {
-                println!("{} kept {} (owner still running)", stamp(), path.display());
+                warn!(path = %shown, "kept leftover, owner still running");
                 continue;
             }
             if self.dry_run {
-                println!("{} would remove leftover {}", stamp(), path.display());
+                info!(path = %shown, "would remove leftover");
                 continue;
             }
             match fs::remove_dir_all(&path) {
-                Ok(()) => println!("{} removed leftover {}", stamp(), path.display()),
-                Err(err) => eprintln!("{} failed {}: {err:#}", stamp(), path.display()),
+                Ok(()) => info!(path = %shown, "removed leftover"),
+                Err(err) => error!(path = %shown, "failed to remove leftover: {err:#}"),
             }
         }
     }
@@ -61,7 +63,7 @@ impl Daemon {
     pub fn sweep(&self) {
         for roots in volumes(&self.roots) {
             if let Err(err) = self.sweep_volume(&roots) {
-                eprintln!("{} {}: {err:#}", stamp(), roots[0].display());
+                error!(volume = %roots[0].display(), "sweep failed: {err:#}");
             }
         }
     }
@@ -70,13 +72,14 @@ impl Daemon {
         let probe = &roots[0];
         let label = probe.display();
         let start = platform::disk_space(probe)?;
-        let space = format!("{} free of {}", si(start.available), si(start.total));
+        let free = si(start.available);
+        let total = si(start.total);
 
         if !self.policy.should_start(start.available, start.total) {
-            println!("{} {label}: {space}, nothing to do", stamp());
+            debug!(volume = %label, %free, %total, "nothing to do");
             return Ok(());
         }
-        println!("{} {label}: {space}, cleaning", stamp());
+        info!(volume = %label, %free, %total, "cleaning");
 
         let found = scan(roots)?.elements;
         let mut targets = cleanup::select(found, &self.policy, &ZonedDateTime::now())?;
@@ -96,8 +99,9 @@ impl Daemon {
             }
 
             let path = element.path.display();
+            let size = si(element.size);
             if self.dry_run {
-                println!("{} would delete {} {path}", stamp(), si(element.size));
+                info!(%path, %size, "would delete");
                 freed += element.size;
                 continue;
             }
@@ -105,15 +109,15 @@ impl Daemon {
             match element.delete() {
                 Ok(true) => {
                     freed += element.size;
-                    println!("{} deleted {} {path}", stamp(), si(element.size));
+                    info!(%path, %size, "deleted");
                 }
-                Ok(false) => println!("{} skipped {path} (in use or changed)", stamp()),
-                Err(err) => eprintln!("{} failed {path}: {err:#}", stamp()),
+                Ok(false) => warn!(%path, "skipped, in use or changed"),
+                Err(err) => error!(%path, "delete failed: {err:#}"),
             }
         }
 
         let verb = if self.dry_run { "would free" } else { "freed" };
-        println!("{} {label}: {verb} {}", stamp(), si(freed));
+        info!(volume = %label, size = %si(freed), "{verb}");
         Ok(())
     }
 }
@@ -133,10 +137,6 @@ fn volumes(roots: &[PathBuf]) -> Vec<Vec<PathBuf>> {
     }
 
     groups.into_iter().map(|(_, members)| members).collect()
-}
-
-fn stamp() -> impl Display {
-    ZonedDateTime::now().strftime("%Y-%m-%d %H:%M:%S")
 }
 
 fn si(bytes: u64) -> impl Display {

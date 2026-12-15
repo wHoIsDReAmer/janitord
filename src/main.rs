@@ -1,8 +1,10 @@
-use janitord::cli::Cli;
+use janitord::{cli::Cli, logging};
 
 use anyhow::Result;
 use clap::Parser;
 
 fn main() -> Result<()> {
-    Cli::parse().run()
+    let cli = Cli::parse();
+    logging::init();
+    cli.run()
 }
