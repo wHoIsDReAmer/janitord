@@ -6,10 +6,10 @@ use crate::core::policy::{Policy, PolicyBuilder};
 
 #[derive(Debug, Args)]
 pub struct FilterArgs {
-    #[arg(long, value_name = "SPAN")]
+    #[arg(long, value_name = "SPAN", alias = "ot")]
     pub older_than: Option<Span>,
 
-    #[arg(long, value_name = "SIZE")]
+    #[arg(long, value_name = "SIZE", alias = "s")]
     pub min_size: Option<ByteSize>,
 }
 

@@ -13,7 +13,7 @@ use crate::core::{
 
 #[derive(Debug, Args)]
 #[command(group(ArgGroup::new("filter").args(["older_than", "min_size"]).multiple(true)))]
-pub struct ScanArgs {
+pub struct CleanArgs {
     #[arg(value_name = "DIR", default_value = ".")]
     pub paths: Vec<PathBuf>,
 
@@ -24,7 +24,7 @@ pub struct ScanArgs {
     pub clean: bool,
 }
 
-impl ScanArgs {
+impl CleanArgs {
     pub fn run(&self) -> Result<()> {
         let found = scan(&self.paths)?.elements;
         let targets = if self.filter.is_set() {
