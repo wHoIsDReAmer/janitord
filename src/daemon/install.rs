@@ -90,9 +90,11 @@ mod macos {
     }
 
     fn plist_path() -> Result<PathBuf> {
-        Ok(home()?
-            .join("Library/LaunchAgents")
-            .join(format!("{LABEL}.plist")))
+        Ok(
+            home()?
+                .join("Library/LaunchAgents")
+                .join(format!("{LABEL}.plist")),
+        )
     }
 
     fn domain() -> String {
@@ -276,7 +278,7 @@ mod tests {
     fn systemd_exec_start_is_quoted() {
         let unit = super::linux::render(&command());
         assert!(unit.contains(
-            r#"ExecStart="/opt/jan itor/janitord" "daemon" "/src/a&b \"q\" 100%%" "$$HOME""#
+            r#"ExecStart="/opt/jan itor/janitord" "daemon" "/src/a&b \"q\" 100%%" "$$HOME""#,
         ));
     }
 
